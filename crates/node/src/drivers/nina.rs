@@ -828,10 +828,9 @@ pub fn sequence_activity(response: &Value) -> Option<DriverSequenceActivity> {
         let Some(node) = running else {
             break;
         };
-        if let Some(name) = node.get("Name").and_then(|v| v.as_str()) {
-            if !name.is_empty() {
-                running_path.push(name.to_string());
-            }
+        let name = plain_name(node);
+        if !name.is_empty() {
+            running_path.push(name);
         }
         let Some(items) = node.get("Items").and_then(|v| v.as_array()) else {
             break;
@@ -849,10 +848,9 @@ pub fn sequence_activity(response: &Value) -> Option<DriverSequenceActivity> {
             if !child.get("Items").is_some_and(|i| i.is_array()) {
                 continue;
             }
-            if let Some(name) = child.get("Name").and_then(|v| v.as_str()).map(str::trim) {
-                if !name.is_empty() && seen_targets.insert(name.to_string()) {
-                    loaded_targets.push(name.to_string());
-                }
+            let name = plain_name(child);
+            if !name.is_empty() && seen_targets.insert(name.clone()) {
+                loaded_targets.push(name);
             }
         }
     }
@@ -1028,6 +1026,8 @@ fn collect_steps(nodes: &[Value], area: Option<&str>, target: Option<&str>, out:
                 let target = if is_target && !name.is_empty() { Some(name.as_str()) } else { target };
                 collect_steps(children, area, target, out);
             }
+            // Nameless entries aren't instructions, e.g. the API's { "GlobalTriggers": … } entry.
+            None if name.is_empty() => continue,
             None => out.push(SequenceStep {
                 name: instruction_label(&name, node, target),
                 state,
@@ -2774,6 +2774,7 @@ mod tests {
     #[test]
     fn flattens_sequence_into_steps() {
         let tree = serde_json::json!([
+            { "GlobalTriggers": [] },
             { "Name": "Start_Container", "Status": "FINISHED", "Conditions": [], "Triggers": [], "Items": [
                 { "Name": "Beginning Sequence_Container", "Status": "FINISHED", "Items": [
                     { "Name": "Connect All Equipment", "Status": "FINISHED" },
@@ -2826,6 +2827,10 @@ mod tests {
             ]
         );
         assert!(find_targets_area(tree.as_array().unwrap()).is_some_and(|a| plain_name(a) == "Targets"));
+
+        let act = sequence_activity(&tree).expect("activity");
+        assert_eq!(act.loaded_targets, vec!["NGC 7000"]);
+        assert_eq!(act.running_path[..2], ["Targets", "NGC 7000"]);
     }
 
     #[test]
