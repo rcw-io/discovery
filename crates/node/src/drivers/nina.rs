@@ -437,7 +437,10 @@ impl<'a> NinaSeqBuilder<'a> {
     }
 
     fn exposure(&mut self, row: &SequenceExposure, parent: &str) -> Value {
-        self.container("SequenceItem.Imaging.SmartExposure", None, Some(parent), |b, self_id| {
+        // NINA builds the item from its template and then applies the JSON on top, so a null
+        // Name would blank the label in the sequencer.
+        let label = exposure_label(row);
+        self.container("SequenceItem.Imaging.SmartExposure", Some(&label), Some(parent), |b, self_id| {
             let mut items = Vec::new();
             // NINA's SmartExposure indexes Items[0] as SwitchFilter and Items[1] as TakeExposure.
             let mut f = Map::new();
@@ -860,6 +863,15 @@ pub fn sequence_activity(response: &Value) -> Option<DriverSequenceActivity> {
         loaded_targets,
         steps: sequence_steps(areas),
     })
+}
+
+/// "Ha 300s × 36": what a Smart Exposure block is called in NINA's sequencer.
+fn exposure_label(row: &SequenceExposure) -> String {
+    let shot = format!("{}s × {}", fmt_num(row.exposure_sec), row.count);
+    match row.filter.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        Some(filter) => format!("{filter} {shot}"),
+        None => shot,
+    }
 }
 
 /// The Advanced API suffixes container, condition and trigger names with their kind.
@@ -3039,6 +3051,20 @@ mod tests {
     }
 
     #[test]
+    fn smart_exposure_is_labeled_with_filter_time_and_count() {
+        let row = |filter: Option<&str>, exposure_sec: f64| SequenceExposure {
+            filter: filter.map(str::to_string),
+            exposure_sec,
+            count: 36,
+            gain: None,
+            binning: None,
+        };
+        assert_eq!(exposure_label(&row(Some("Ha"), 300.0)), "Ha 300s × 36");
+        assert_eq!(exposure_label(&row(Some("L"), 0.5)), "L 0.5s × 36");
+        assert_eq!(exposure_label(&row(Some(" "), 60.0)), "60s × 36");
+    }
+
+    #[test]
     fn smart_exposure_keeps_switch_filter_slot_when_filter_is_none() {
         let mut seq = m42_plan();
         seq.exposures = vec![SequenceExposure {
@@ -3053,6 +3079,7 @@ mod tests {
         let mut smart_exposures = Vec::new();
         find_all(&parsed, "NINA.Sequencer.SequenceItem.Imaging.SmartExposure", &mut smart_exposures);
         assert_eq!(smart_exposures.len(), 1);
+        assert_eq!(smart_exposures[0]["Name"], "120s × 5");
         let items = smart_exposures[0]["Items"]["$values"].as_array().unwrap();
         assert_eq!(items.len(), 2);
         assert!(items[0]["$type"]
